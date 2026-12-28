@@ -220,5 +220,58 @@ class Scope(unittest.TestCase):
             check.live("codex")
 
 
+class ReferenceTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        self.doc = self.root / "AGENTS.md"
+        self.ref = ".agents/skills/private-demo/SKILL.md"
+        self.doc.write_text(self.ref)
+        self.entry = skill(str(self.root / self.ref))
+
+    def scan(self, cwd, *entries, paths=False):
+        data = response(*entries)
+        data["data"][0]["cwd"] = str(cwd)
+        return check.audit(data, paths=paths, agents_file=self.doc)[0]["references"]
+
+    def test_nested(self):
+        rows = self.scan(self.root / "child", self.entry)
+        self.assertEqual(rows, [dict(line=1, origin="enabled", cwd="unlisted", flagged=True)])
+
+    def test_two_enabled(self):
+        child = self.root / "child"
+        row, = self.scan(child, self.entry, skill(str(child / self.ref)), paths=True)
+        self.assertTrue(row["flagged"])
+        self.assertEqual(row["cwd"], "enabled")
+        self.assertNotEqual(row["origin_path"], row["cwd_path"])
+
+    def test_disabled(self):
+        self.entry["enabled"] = False
+        row, = self.scan(self.root, self.entry)
+        self.assertTrue(row["flagged"])
+        self.assertEqual(row["origin"], "disabled")
+
+    def test_literal_forms(self):
+        r = self.ref
+        self.doc.write_bytes(f"\ufeff{r}. Read {r} here\n[doc](./{r})\n/{r} ../{r} {r}.bak".encode())
+        rows = self.scan(self.root, self.entry)
+        self.assertEqual([x["line"] for x in rows], [1, 1, 2])
+        self.assertFalse(any(x["flagged"] for x in rows))
+
+    def test_limits(self):
+        for data in (b"", b"\xff", b"a" * 1048577, (self.ref.encode() + b"\n") * 1025):
+            self.doc.write_bytes(data)
+            with self.assertRaises(ValueError):
+                self.scan(self.root)
+
+    def test_live_only(self):
+        from unittest.mock import patch
+        with self.assertRaises(SystemExit) as ctx, patch("sys.stderr", io.StringIO()):
+            check.main(["--input", "-", "--agents-file", str(self.doc)])
+        self.assertEqual(ctx.exception.code, 2)
+
+
+
 if __name__ == "__main__":
     unittest.main()

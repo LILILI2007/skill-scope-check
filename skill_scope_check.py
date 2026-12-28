@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import stat
 import subprocess
 import sys
@@ -143,7 +144,41 @@ def diagnostic(error, paths):
     return result
 
 
-def audit(message, paths=False, compare=False, tree=False, diagnose=False):
+REFERENCE = re.compile(
+    r"""(?:^|[\s("'<>\x60])(?:\./)?(\.agents/skills/[A-Za-z0-9_-]+/SKILL\.md)"""
+    r"""(?=$|[\s)"'<>\x60]|[.,!?:;](?![\w/]))"""
+)
+
+
+def references(filename, cwd, skills, paths):
+    doc = Path(os.path.abspath(filename))
+    require(Path(cwd).is_absolute() and stat.S_ISREG(regular_entry(doc).st_mode))
+    with doc.open("rb") as stream:
+        data = stream.read(1048577)
+    require(len(data) <= 1048576)
+    registry = {}
+    for skill in skills:
+        key = Path(skill["path"])
+        require(key.is_absolute())
+        state = "enabled" if skill["enabled"] else "disabled"
+        require(registry.setdefault(key, state) == state)
+    checks = []
+    for number, line in enumerate(data.decode("utf-8-sig").splitlines(), 1):
+        for match in REFERENCE.finditer(line):
+            require(len(checks) < 1024)
+            origin = doc.parent / match[1]
+            local = Path(cwd) / match[1]
+            status = registry.get(origin, "unlisted")
+            item = dict(line=number, origin=status, cwd=registry.get(local, "unlisted"),
+                        flagged=origin != local or status != "enabled")
+            if paths:
+                item.update(origin_path=str(origin), cwd_path=str(local))
+            checks.append(item)
+    require(checks)
+    return checks
+
+
+def audit(message, paths=False, compare=False, tree=False, diagnose=False, agents_file=None):
     result = message.get("result", message)
     require(isinstance(result, dict))
     data = result.get("data")
@@ -183,6 +218,8 @@ def audit(message, paths=False, compare=False, tree=False, diagnose=False):
             if compare:
                 findings[-1]["documents"] = compare_docs(sources)
         row = dict(index=index, entries=len(skills), findings=findings)
+        if agents_file is not None:
+            row["references"] = references(agents_file, cwd, skills, paths)
         if diagnose:
             row["discovery_errors"] = [diagnostic(error, paths) for error in errors]
         if paths:
@@ -247,13 +284,14 @@ def main(argv=None):
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--input", help="saved skills/list response, or - for stdin")
     group.add_argument("--codex", help="absolute trusted native executable for a live check here")
+    parser.add_argument("--agents-file", help="check literal skill references against live registry")
     parser.add_argument("--diagnose", action="store_true", help="inspect live skill discovery errors")
     parser.add_argument("--compare-tree", action="store_true", help="compare all live skill files")
     parser.add_argument("--compare", action="store_true", help="compare live SKILL.md bytes")
     parser.add_argument("--paths", action="store_true", help="include local paths in output")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
-    if (args.diagnose or args.compare or args.compare_tree) and args.codex is None:
+    if (args.agents_file is not None or args.diagnose or args.compare or args.compare_tree) and args.codex is None:
         parser.error("diagnostics and comparisons require --codex")
     try:
         if args.codex is not None:
@@ -263,7 +301,7 @@ def main(argv=None):
         else:
             with open(args.input, "rb") as stream:
                 message = parse(stream.read(LIMIT + 1))
-        rows = audit(message, args.paths, args.compare, args.compare_tree, args.diagnose)
+        rows = audit(message, args.paths, args.compare, args.compare_tree, args.diagnose, args.agents_file)
     except (ValueError, OSError, RecursionError, subprocess.SubprocessError):
         print("Cannot complete scan. Check executable, input, discovery errors and limits.",
               file=sys.stderr)
@@ -276,6 +314,11 @@ def main(argv=None):
                   "findings", len(row["findings"]))
             if args.paths:
                 print(ascii(row["cwd"]))
+            for ref in row.get("references", []):
+                print("line", ref["line"], "origin", ref["origin"], "cwd", ref["cwd"],
+                      "check" if ref["flagged"] else "ok")
+                if args.paths:
+                    print("  ", ascii(ref["origin_path"]), ascii(ref["cwd_path"]))
             for error in row.get("discovery_errors", []):
                 print("incomplete", error["kind"], ascii(error["path"]) if args.paths else "")
             for finding in row["findings"]:
@@ -295,7 +338,8 @@ def main(argv=None):
                           ascii(source["path"]) if args.paths else "")
     if any(row.get("discovery_errors") for row in rows):
         return 2
-    return int(any(row["findings"] for row in rows))
+    return int(any(row["findings"] or any(r["flagged"] for r in row.get("references", []))
+                   for row in rows))
 
 
 if __name__ == "__main__":

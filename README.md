@@ -28,6 +28,33 @@ configuration, access the network and update its own state during startup.
 Use a trusted workspace and installation. This is the CLI's view and can
 differ from a running desktop session. The protocol is experimental.
 
+## Check a skill reference from a nested directory
+
+From a checkout below the directory containing your instructions, run
+
+```sh
+python /tools/skill_scope_check.py --codex /opt/bin/codex --agents-file ../AGENTS.md --paths
+```
+
+For each literal `.agents/skills/demo/SKILL.md`, compare two interpretations
+with the live registry. `origin` starts beside the specified document and
+`cwd` starts in the current working directory. See [Codex #46688](https://github.com/openai/codex/issues/46688).
+For example, `line 4 origin enabled cwd unlisted check` means the second
+path has no registry entry. Clarify the base directory in the instructions
+and use the registered absolute path when opening the skill.
+
+Different candidate paths trigger exit 1 even if both are enabled. Identical
+paths require an enabled entry. JSON includes `references` with line numbers,
+states and a `flagged` boolean. Omit `--paths` to hide both paths.
+Comparison uses native lexical paths without resolving aliases or opening
+the referenced files. Unlisted files may exist. You choose the active
+document. This check cannot determine which instructions Codex loaded.
+
+Use a trusted regular UTF-8 file up to 1 MiB. Match standalone forward-slash
+paths with optional `./` and a single directory of ASCII letters, digits,
+underscores or hyphens. Examples in code blocks count too. Zero matches or
+more than 1024 give exit 2. Requires live mode.
+
 ## Offline example
 
 Save this synthetic skills/list result as skills.json.
@@ -66,7 +93,7 @@ for standard input. Offline mode never opens paths in the response.
 * `--json` emits an array with index, entries and findings per workspace.
   Paths are opt-in. Names and scopes may still be private. Keep saved
   responses and reports local.
-* Exit 0 means no flagged groups, 1 means review, 2 means incomplete
+* Exit 0 means no flagged groups or references, 1 means review, 2 means incomplete
   scan or usage error. Check discovery errors, required fields, executable
   and file access. Limits include 16 MiB input or protocol output, 2 MiB
   per compared file and a 30 second live process timeout.
