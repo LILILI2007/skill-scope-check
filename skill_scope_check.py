@@ -1,8 +1,10 @@
 """Find duplicate enabled names and partial disables in Codex skills/list."""
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
+import stat
 import subprocess
 import sys
 import threading
@@ -51,7 +53,59 @@ def compare_docs(sources):
     return "identical" if same else "different"
 
 
-def audit(message, paths=False, compare=False):
+def regular_entry(path):
+    info = path.lstat()
+    require(not (getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT))
+    require(stat.S_ISREG(info.st_mode) or stat.S_ISDIR(info.st_mode))
+    return info
+
+
+def compare_trees(sources, paths):
+    # Track the number of trees containing each relative path and the
+    # first digest. A partially present path can also have changed bytes.
+    baseline = {}
+    counts = {}
+    changed = set()
+    remaining = 128 * 1024 ** 2
+    entries = 10000
+    for name in sources:
+        doc = Path(name)
+        require(doc.is_absolute() and doc.name == "SKILL.md")
+        require(stat.S_ISREG(regular_entry(doc).st_mode))
+        root = doc.parent
+        require(stat.S_ISDIR(regular_entry(root).st_mode))
+        pending = [root]
+        while pending:
+            for path in pending.pop().iterdir():
+                entries -= 1
+                require(entries >= 0)
+                info = regular_entry(path)
+                if stat.S_ISDIR(info.st_mode):
+                    pending.append(path)
+                    continue
+                remaining -= info.st_size
+                require(remaining >= 0)
+                digest = hashlib.sha256()
+                read = 0
+                with path.open("rb") as stream:
+                    for block in iter(lambda: stream.read(65536), b""):
+                        read += len(block)
+                        require(read <= info.st_size)
+                        digest.update(block)
+                require(read == info.st_size)
+                key = path.relative_to(root).as_posix()
+                value = digest.digest()
+                if baseline.setdefault(key, value) != value:
+                    changed.add(key)
+                counts[key] = counts.get(key, 0) + 1
+    partial = sorted(key for key, count in counts.items() if count < len(sources))
+    result = dict(files=len(counts), partial=len(partial), changed=len(changed))
+    if paths:
+        result.update(partial_paths=partial, changed_paths=sorted(changed))
+    return result
+
+
+def audit(message, paths=False, compare=False, tree=False):
     result = message.get("result", message)
     require(isinstance(result, dict))
     data = result.get("data")
@@ -84,6 +138,8 @@ def audit(message, paths=False, compare=False):
             findings.append(dict(name=name, enabled=active, disabled=len(sources) - active,
                                  kind="multiple-enabled" if active > 1 else "partial-disable",
                                  sources=[sources[p] for p in sorted(sources)]))
+            if tree:
+                findings[-1]["tree"] = compare_trees(sources, paths)
             if compare:
                 findings[-1]["documents"] = compare_docs(sources)
         row = dict(index=index, entries=len(skills), findings=findings)
@@ -113,7 +169,7 @@ def query(process, cwd):
                 return message
         raise ValueError("response limit exceeded")
 
-    call(1, "initialize", dict(clientInfo=dict(name="skill-scope-check", version="1.0.0")))
+    call(1, "initialize", dict(clientInfo=dict(name="skill-scope-check", version="1.1.0")))
     send(dict(method="initialized"))
     response = call(2, "skills/list", dict(cwds=[cwd], forceReload=True))
     result = response["result"]
@@ -149,12 +205,13 @@ def main(argv=None):
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--input", help="saved skills/list response, or - for stdin")
     group.add_argument("--codex", help="absolute trusted native executable for a live check here")
+    parser.add_argument("--compare-tree", action="store_true", help="compare all live skill files")
     parser.add_argument("--compare", action="store_true", help="compare live SKILL.md bytes")
     parser.add_argument("--paths", action="store_true", help="include local paths in output")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
-    if args.compare and args.codex is None:
-        parser.error("--compare requires --codex")
+    if (args.compare or args.compare_tree) and args.codex is None:
+        parser.error("comparisons require --codex")
     try:
         if args.codex is not None:
             message = live(args.codex)
@@ -163,7 +220,7 @@ def main(argv=None):
         else:
             with open(args.input, "rb") as stream:
                 message = parse(stream.read(LIMIT + 1))
-        rows = audit(message, args.paths, args.compare)
+        rows = audit(message, args.paths, args.compare, args.compare_tree)
     except (ValueError, OSError, RecursionError, subprocess.SubprocessError):
         print("Cannot complete scan. Check executable, input, discovery errors and limits.",
               file=sys.stderr)
@@ -179,6 +236,13 @@ def main(argv=None):
             for finding in row["findings"]:
                 print(finding["kind"], ascii(finding["name"]), "enabled", finding["enabled"],
                       "disabled", finding["disabled"])
+                if args.compare_tree:
+                    tree = finding["tree"]
+                    print("  files", tree["files"], "partial", tree["partial"], "changed", tree["changed"])
+                    if args.paths:
+                        for key in ("partial_paths", "changed_paths"):
+                            for path in tree[key]:
+                                print("  ", key, ascii(path))
                 if args.compare:
                     print("  SKILL.md", finding["documents"])
                 for source in finding["sources"]:

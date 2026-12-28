@@ -98,6 +98,63 @@ class Scope(unittest.TestCase):
             with self.assertRaises(ValueError):
                 check.audit(data, compare=True)
 
+    def roots(self, n=2):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        docs = [Path(folder.name, str(i), "SKILL.md") for i in range(n)]
+        for doc in docs:
+            doc.parent.mkdir()
+            doc.write_bytes(b"same")
+        return docs
+
+    def test_tree_same(self):
+        docs = self.roots()
+        for doc in docs:
+            doc.with_name(".hidden").write_bytes(b"x" * 70000)
+        self.assertEqual(check.compare_trees(docs, False), dict(files=2, changed=0, partial=0))
+
+    def test_tree_three(self):
+        docs = self.roots(3)
+        for i, doc in enumerate(docs[:2]):
+            folder = doc.parent / "scripts"
+            folder.mkdir()
+            (folder / "test.py").write_bytes(bytes([i]))
+        report = check.compare_trees(docs, True)
+        self.assertEqual(report["changed_paths"], ["scripts/test.py"])
+        self.assertEqual(report["partial_paths"], report["changed_paths"])
+
+    def test_tree_redaction(self):
+        docs = self.roots()
+        docs[0].with_name("private").write_bytes(b"private")
+        data = response(*(skill(str(doc)) for doc in docs))
+        result = check.audit(data, compare=True, tree=True)
+        self.assertNotIn("private", json.dumps(result))
+        self.assertEqual(result[0]["findings"][0]["tree"]["partial"], 1)
+
+    def test_tree_reparse(self):
+        from unittest.mock import patch
+        with patch.object(Path, "lstat", return_value=SimpleNamespace(st_file_attributes=1024)):
+            with self.assertRaises(ValueError):
+                check.regular_entry(Path("example"))
+
+    def test_tree_limit(self):
+        from unittest.mock import patch
+        docs = self.roots()
+        original = check.regular_entry
+
+        def oversized(path):
+            if path == docs[0]:
+                return SimpleNamespace(st_mode=0o100644, st_size=129 * 1024 ** 2)
+            return original(path)
+
+        with patch.object(check, "regular_entry", oversized):
+            with self.assertRaises(ValueError):
+                check.compare_trees(docs, False)
+
+    def test_tree_offline(self):
+        self.cli(2, response(), "--compare-tree")
+
+
     def fake(self, data):
         stream = b'{"id":1,"result":{}}\n{"method":"event"}\n'
         stream += json.dumps(dict(id=2, result=data)).encode() + b"\n"

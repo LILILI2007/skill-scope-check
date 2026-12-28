@@ -71,6 +71,32 @@ for standard input. Offline mode never opens paths in the response.
   and file access. Limits include 16 MiB input or protocol output, 2 MiB
   per compared file and a 30 second live process timeout.
 
+## When the documents match
+
+Two matching SKILL.md files can call different scripts. In a trusted
+workspace with dedicated local skill directories, try
+
+```sh
+python /tools/skill_scope_check.py --codex /opt/bin/codex --compare --compare-tree
+```
+
+For each flagged group, this reads **all files** below every reported
+skill directory, including hidden files, caches and disabled copies.
+It compares exact relative names and SHA-256 digests. No script is run
+by the comparison. Review the roots with `--paths` first. Avoid large,
+sensitive or shared directories. Use stable trees with trusted ancestors.
+Links, Windows reparse points and special files at or under the skill
+directory, read failures and limits stop the scan with exit 2. The limit
+per group is 10,000 entries and 128 MiB combined.
+
+* `files` counts distinct relative file paths including SKILL.md.
+* `partial` counts paths absent from at least one copy.
+* `changed` counts paths whose bytes differ between copies containing
+  that file. With three or more copies both categories can apply.
+* Add `--paths` for the relative names in each category. File contents
+  and digests are never printed. Empty directories, metadata, permissions
+  and files outside these directories are excluded.
+
 Run `python -m unittest -v` in the extracted folder. Tested on Windows
-with Python 3.9, 3.11, 3.12 and 3.14 and live with Codex CLI 0.147.0.
+with Python 3.9, 3.11, 3.12 and 3.14 and live with Codex CLI 0.147.0 and 0.180.0-alpha.5.1.
 MIT license.
