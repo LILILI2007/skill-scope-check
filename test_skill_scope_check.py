@@ -1,0 +1,129 @@
+import io
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+from types import SimpleNamespace
+import unittest
+
+import skill_scope_check as check
+
+
+def skill(path, enabled=True, name="demo"):
+    return dict(name=name, path=path, scope="user", enabled=enabled)
+
+
+def workspace(*skills):
+    return dict(cwd="/private", skills=list(skills), errors=[])
+
+
+def response(*skills):
+    return dict(data=[workspace(*skills)])
+
+
+class Scope(unittest.TestCase):
+    def cli(self, status, obj, *args):
+        data = obj if isinstance(obj, bytes) else json.dumps(obj).encode()
+        proc = subprocess.run([sys.executable, "-I", check.__file__, "--input", "-", *args],
+                              input=data, capture_output=True)
+        self.assertEqual(proc.returncode, status, proc.stderr)
+        self.assertNotIn(b"Traceback", proc.stderr)
+        return proc.stdout
+
+    def test_hidden(self):
+        a = dict(skill("/one"), description="private")
+        raw = self.cli(1, dict(result=response(a, skill("/two"))), "--json")
+        for key in (b"/one", b"/two", b"private"):
+            self.assertNotIn(key, raw)
+        self.assertEqual(json.loads(raw)[0]["findings"][0]["kind"], "multiple-enabled")
+
+    def test_partial(self):
+        out = self.cli(1, response(skill("/one"), skill("/two", False)), "--paths")
+        for value in (b"partial-disable", b"/one", b"/two", b"/private"):
+            self.assertIn(value, out)
+
+    def test_all_disabled(self):
+        self.cli(0, response(skill("x", False), skill("y", False)))
+
+    def test_disabled_count(self):
+        data = response(skill("b"), skill("a", False), skill("c"))
+        finding = check.audit(data)[0]["findings"][0]
+        self.assertEqual((finding["enabled"], finding["disabled"]), (2, 1))
+
+    def test_exact_name(self):
+        self.cli(0, response(skill("a"), skill("b", name="Demo")))
+
+    def test_repetition(self):
+        self.cli(0, response(skill("x"), skill("x")))
+
+    def test_inconsistent(self):
+        self.cli(2, response(skill("a"), skill("a", False)))
+
+    def test_separate(self):
+        self.cli(0, dict(data=[workspace(skill("a")), workspace(skill("b"))]))
+
+    def test_error(self):
+        data = response()
+        data["data"][0]["errors"].append({"message": "bad"})
+        self.cli(2, data)
+
+    def test_enabled(self):
+        for value in ("true", 1, None):
+            self.cli(2, response(skill("a", value)))
+
+    def test_malformed(self):
+        for raw in (b"{", b'{"error":{}}', b'{"data":[]}', b'\xff'):
+            self.cli(2, raw)
+
+    def test_duplicate_keys(self):
+        with self.assertRaises(ValueError):
+            check.parse(b'{"data":1,"data":2}')
+
+    def test_compare_not_offline(self):
+        self.cli(2, response(), "--compare")
+
+    def test_compare(self):
+        with tempfile.TemporaryDirectory() as folder:
+            a, b = [Path(folder, name, "SKILL.md") for name in ("a", "b")]
+            for path in (a, b):
+                path.parent.mkdir()
+                path.write_bytes(b"one")
+            data = response(skill(str(a)), skill(str(b)))
+            for content, expected in ((b"one", "identical"), (b"two", "different")):
+                b.write_bytes(content)
+                result = check.audit(data, compare=True)[0]["findings"][0]
+                self.assertEqual(result["documents"], expected)
+            b.write_bytes(b"a" * (2 ** 21 + 1))
+            with self.assertRaises(ValueError):
+                check.audit(data, compare=True)
+
+    def fake(self, data):
+        stream = b'{"id":1,"result":{}}\n{"method":"event"}\n'
+        stream += json.dumps(dict(id=2, result=data)).encode() + b"\n"
+        return SimpleNamespace(stdin=io.BytesIO(), stdout=io.BytesIO(stream))
+
+    def test_protocol(self):
+        proc = self.fake(response())
+        check.query(proc, "/private")
+        messages = list(map(json.loads, proc.stdin.getvalue().splitlines()))
+        self.assertEqual([m["method"] for m in messages], ["initialize", "initialized", "skills/list"])
+        self.assertTrue(messages[-1]["params"]["forceReload"])
+
+    def test_wrong_workspace(self):
+        with self.assertRaises(ValueError):
+            check.query(self.fake(response()), "/other")
+
+    def test_short_read(self):
+        proc = self.fake(response())
+        proc.stdout = io.BytesIO()
+        with self.assertRaises(ValueError):
+            check.query(proc, "/private")
+
+    def test_no_relative_binary(self):
+        with self.assertRaises(ValueError):
+            check.live("codex")
+
+
+if __name__ == "__main__":
+    unittest.main()
