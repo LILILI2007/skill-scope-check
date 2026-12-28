@@ -105,14 +105,54 @@ def compare_trees(sources, paths):
     return result
 
 
-def audit(message, paths=False, compare=False, tree=False):
+def header_issue(path):
+    if not path.is_absolute() or path.name != "SKILL.md":
+        return "uninspected"
+    try:
+        if not stat.S_ISREG(regular_entry(path).st_mode):
+            return "uninspected"
+        with path.open("rb") as stream:
+            data = stream.read(65537)
+    except (ValueError, OSError):
+        return "uninspected"
+    if data.startswith(b"\xef\xbb\xbf"):
+        return "utf8-bom"
+    if data.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return "unicode-bom"
+    lines = data.splitlines()
+    if not lines or lines[0].rstrip() != b"---":
+        return "check-opening"
+    if len(data) <= 65536 and not any(line.rstrip() == b"---" for line in lines[1:]):
+        return "check-closing"
+    return "check-frontmatter"
+
+
+def diagnostic(error, paths):
+    require(isinstance(error, dict))
+    name = field(error, "path")
+    message = field(error, "message")
+    if message == "missing field \x60description\x60":
+        kind = "check-description"
+    elif message.startswith(("missing YAML frontmatter", "failed to read file: invalid utf-8")):
+        kind = header_issue(Path(name))
+    else:
+        kind = "loader-error"
+    result = dict(kind=kind)
+    if paths:
+        result["path"] = name
+    return result
+
+
+def audit(message, paths=False, compare=False, tree=False, diagnose=False):
     result = message.get("result", message)
     require(isinstance(result, dict))
     data = result.get("data")
     require(isinstance(data, list) and data)
     output = []
     for index, item in enumerate(data):
-        require(isinstance(item, dict) and item.get("errors") == [])
+        require(isinstance(item, dict) and isinstance(item.get("errors"), list))
+        errors = item["errors"]
+        require(not errors or (diagnose and len(errors) <= 256))
         cwd = field(item, "cwd")
         skills = item.get("skills")
         require(isinstance(skills, list))
@@ -143,6 +183,8 @@ def audit(message, paths=False, compare=False, tree=False):
             if compare:
                 findings[-1]["documents"] = compare_docs(sources)
         row = dict(index=index, entries=len(skills), findings=findings)
+        if diagnose:
+            row["discovery_errors"] = [diagnostic(error, paths) for error in errors]
         if paths:
             row["cwd"] = cwd
         output.append(row)
@@ -169,7 +211,7 @@ def query(process, cwd):
                 return message
         raise ValueError("response limit exceeded")
 
-    call(1, "initialize", dict(clientInfo=dict(name="skill-scope-check", version="1.1.0")))
+    call(1, "initialize", dict(clientInfo=dict(name="skill-scope-check", version="1.2.0")))
     send(dict(method="initialized"))
     response = call(2, "skills/list", dict(cwds=[cwd], forceReload=True))
     result = response["result"]
@@ -205,13 +247,14 @@ def main(argv=None):
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--input", help="saved skills/list response, or - for stdin")
     group.add_argument("--codex", help="absolute trusted native executable for a live check here")
+    parser.add_argument("--diagnose", action="store_true", help="inspect live skill discovery errors")
     parser.add_argument("--compare-tree", action="store_true", help="compare all live skill files")
     parser.add_argument("--compare", action="store_true", help="compare live SKILL.md bytes")
     parser.add_argument("--paths", action="store_true", help="include local paths in output")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
-    if (args.compare or args.compare_tree) and args.codex is None:
-        parser.error("comparisons require --codex")
+    if (args.diagnose or args.compare or args.compare_tree) and args.codex is None:
+        parser.error("diagnostics and comparisons require --codex")
     try:
         if args.codex is not None:
             message = live(args.codex)
@@ -220,7 +263,7 @@ def main(argv=None):
         else:
             with open(args.input, "rb") as stream:
                 message = parse(stream.read(LIMIT + 1))
-        rows = audit(message, args.paths, args.compare, args.compare_tree)
+        rows = audit(message, args.paths, args.compare, args.compare_tree, args.diagnose)
     except (ValueError, OSError, RecursionError, subprocess.SubprocessError):
         print("Cannot complete scan. Check executable, input, discovery errors and limits.",
               file=sys.stderr)
@@ -233,6 +276,8 @@ def main(argv=None):
                   "findings", len(row["findings"]))
             if args.paths:
                 print(ascii(row["cwd"]))
+            for error in row.get("discovery_errors", []):
+                print("incomplete", error["kind"], ascii(error["path"]) if args.paths else "")
             for finding in row["findings"]:
                 print(finding["kind"], ascii(finding["name"]), "enabled", finding["enabled"],
                       "disabled", finding["disabled"])
@@ -248,6 +293,8 @@ def main(argv=None):
                 for source in finding["sources"]:
                     print("  ", ascii(source["scope"]), "on" if source["enabled"] else "off",
                           ascii(source["path"]) if args.paths else "")
+    if any(row.get("discovery_errors") for row in rows):
+        return 2
     return int(any(row["findings"] for row in rows))
 
 

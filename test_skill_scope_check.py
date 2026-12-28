@@ -155,6 +155,44 @@ class Scope(unittest.TestCase):
         self.cli(2, response(), "--compare-tree")
 
 
+    def test_diagnostic_headers(self):
+        doc = self.roots(1)[0]
+        for data, kind in [(b"", "check-opening"), (b"---\n", "check-closing"),
+                           (b"\xef\xbb\xbf---", "utf8-bom"), (b"\xff\xfe", "unicode-bom"),
+                           (b"---\r\n---\r\n", "check-frontmatter"),
+                           (b"---\n" + b"x" * 65537, "check-frontmatter")]:
+            doc.write_bytes(data)
+            self.assertEqual(check.header_issue(doc), kind)
+
+    def test_diagnostic_uninspected(self):
+        self.assertEqual(check.header_issue(Path("SKILL.md")), "uninspected")
+        doc = self.roots(1)[0]
+        doc.unlink()
+        self.assertEqual(check.header_issue(doc), "uninspected")
+
+    def test_diagnostic_redacted(self):
+        data = response(skill("x"), skill("y"))
+        data["data"][0]["errors"] = [dict(path="private", message="private detail")]
+        row = check.audit(data, diagnose=True)[0]
+        self.assertNotIn("private detail", json.dumps(row))
+        self.assertEqual(row["discovery_errors"], [dict(kind="loader-error")])
+        self.assertEqual(len(row["findings"]), 1)
+        self.assertNotIn("path", row["discovery_errors"][0])
+
+    def test_diagnostic_description(self):
+        result = check.diagnostic(dict(path="x", message="missing field \x60description\x60"), True)
+        self.assertEqual(result, dict(path="x", kind="check-description"))
+
+    def test_diagnostic_cap(self):
+        data = response()
+        data["data"][0]["errors"] = [dict(path="x", message="x")] * 257
+        with self.assertRaises(ValueError):
+            check.audit(data, diagnose=True)
+
+    def test_diagnostic_offline(self):
+        self.cli(2, response(), "--diagnose")
+
+
     def fake(self, data):
         stream = b'{"id":1,"result":{}}\n{"method":"event"}\n'
         stream += json.dumps(dict(id=2, result=data)).encode() + b"\n"

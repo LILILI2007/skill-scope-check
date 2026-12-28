@@ -71,6 +71,37 @@ for standard input. Offline mode never opens paths in the response.
   and file access. Limits include 16 MiB input or protocol output, 2 MiB
   per compared file and a 30 second live process timeout.
 
+## When discovery fails
+
+[Codex #13918](https://github.com/openai/codex/issues/13918) reports that
+a UTF-8 byte order mark can look like missing YAML. To investigate in a
+trusted local workspace, run
+
+```sh
+python /tools/skill_scope_check.py --codex /opt/bin/codex --diagnose --paths
+```
+
+Discovery errors still give **exit 2**. With this option you can see
+overlaps in the partial list alongside one hint per discovery error
+(`discovery_errors` in JSON). Remove `--paths` to hide file names.
+Keep the output private. The tool does not print raw loader messages.
+
+* `utf8-bom` or `unicode-bom` means check the encoding and save the
+  document as UTF-8 without a BOM.
+* For `check-opening` or `check-closing`, check for separate lines
+  containing `---` before and after the YAML header.
+* For `check-description`, provide a nonempty description in that header.
+* `check-frontmatter`, `uninspected` or `loader-error` means review the
+  document, access permissions and original Codex diagnostics manually.
+
+These are hints based on specific English messages and file prefixes.
+For recognized encoding and delimiter errors the tool reads at most
+65,537 bytes of a regular SKILL.md at an absolute path. Use trusted
+ancestors. Up to 256 discovery errors are supported per workspace.
+No YAML parsing or automatic repair. Recheck after editing. A skill
+silently omitted by the loader will have no diagnostic.
+
+
 ## When the documents match
 
 Two matching SKILL.md files can call different scripts. In a trusted
