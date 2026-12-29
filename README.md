@@ -40,6 +40,26 @@ the lists differ or infer what a separate desktop session received.
 Plugins, display policies and changing state between captures can also
 cause differences. See the live mode and prompt format limits below.
 
+### Require specific skills
+
+A plugin skill can disappear from both lists while the lists still
+agree. For a setup check like [Codex #37143](https://github.com/openai/codex/issues/37143),
+supply the exact case-sensitive names you need, including any plugin prefix.
+
+```sh
+python skill_scope_check.py --input registry.json --compare-prompt prompt.json --expect-name review --expect-name docs:search --json
+```
+
+This replaces the bulk report with one row per request in command order,
+numbered from 1. Registry states are `missing`, `disabled` (only disabled
+copies), `enabled` and `ambiguous` (multiple enabled paths). Prompt states
+are `missing`, `listed` and `ambiguous` (multiple entries). Exit 0 requires
+one enabled path and one prompt entry for every requested name. Otherwise
+expect exit 1, or 2 for invalid or incomplete input as above. Unrelated
+differences do not affect the result. JSON adds an `ok` boolean per row.
+Only `--names` includes names in the report. Command arguments can still
+appear in process listings and shell history.
+
 ## Check the description actually shown in a prompt
 
 A registered skill may appear with shortened or absent descriptive text.

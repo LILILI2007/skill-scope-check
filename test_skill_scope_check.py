@@ -50,6 +50,35 @@ class Scope(unittest.TestCase):
             self.assertNotIn(b"/private", out)
             return json.loads(out) if out else None
 
+    def test_expected_missing_both(self):
+        rows = self.compare_catalog(1, response(skill("a")), "- demo: (file: a)",
+                                    "--expect-name", "Demo")
+        self.assertEqual(rows, [dict(request=1, registry="missing", prompt="missing", ok=False)])
+
+    def test_expected_plugin_ignores_unrelated(self):
+        data = response(skill("a", True, "pkg:demo"), skill("b", False, "pkg:demo"), skill("c"))
+        rows = self.compare_catalog(0, data, "- pkg:demo: (file: a)", "--expect-name", "pkg:demo")
+        self.assertEqual(rows, [dict(request=1, registry="enabled", prompt="listed", ok=True)])
+
+    def test_expected_disabled_and_missing(self):
+        data = response(skill("a", False), skill("b", True, "other"))
+        rows = self.compare_catalog(1, data, "- demo: (file: a)\n- extra: (file: c)",
+                                    "--expect-name", "demo", "--expect-name", "other",
+                                    "--expect-name", "extra", "--names")
+        self.assertEqual([(r["name"], r["registry"], r["prompt"]) for r in rows],
+                         [("demo", "disabled", "listed"), ("other", "enabled", "missing"),
+                          ("extra", "missing", "listed")])
+        self.assertFalse(any(r["ok"] for r in rows))
+
+    def test_expected_duplicate(self):
+        rows = self.compare_catalog(1, response(skill("a"), skill("b")),
+                                    "- demo: (file: a)\n- demo: (file: b)", "--expect-name", "demo")
+        self.assertEqual(rows, [dict(request=1, registry="ambiguous", prompt="ambiguous", ok=False)])
+
+    def test_expected_invalid(self):
+        self.cli(2, response(), "--expect-name", "demo")
+        self.compare_catalog(2, response(), "- demo: (file: a)", "--expect-name", " ")
+
     def test_catalog_matches(self):
         registry = response(skill("/private/a"), skill("/private/b", False, "other"))
         row = self.compare_catalog(0, registry, "- demo: (file: /private/doc)")

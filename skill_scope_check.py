@@ -324,7 +324,7 @@ def prompt_catalog(raw):
     return catalog
 
 
-def compare_prompt(message, raw, names=False):
+def compare_prompt(message, raw, names=False, expected=None):
     rows = audit(message)
     require(len(rows) == 1)
     skills = message.get("result", message)["data"][0]["skills"]
@@ -333,6 +333,22 @@ def compare_prompt(message, raw, names=False):
         if skill["enabled"]:
             enabled.setdefault(skill["name"], set()).add(skill["path"])
     catalog = prompt_catalog(raw)
+    if expected:
+        known = {skill["name"] for skill in skills}
+        checks = []
+        for number, name in enumerate(expected, 1):
+            require(name.strip())
+            paths = len(enabled.get(name, ()))
+            entries = len(catalog.get(name, ()))
+            registry = "disabled" if name in known else "missing"
+            if paths:
+                registry = "enabled" if paths == 1 else "ambiguous"
+            rendered = "missing" if not entries else "listed" if entries == 1 else "ambiguous"
+            row = dict(request=number, registry=registry, prompt=rendered, ok=paths == entries == 1)
+            if names:
+                row["name"] = name
+            checks.append(row)
+        return checks, int(any(not row["ok"] for row in checks))
     groups = {
         "missing": enabled.keys() - catalog.keys(),
         "prompt_only": catalog.keys() - enabled.keys(),
@@ -377,6 +393,8 @@ def main(argv=None):
     group.add_argument("--codex", help="absolute trusted native executable for a live check here")
     parser.add_argument("--compare-prompt", metavar="FILE",
                         help="compare enabled registry names with debug prompt-input JSON or -")
+    parser.add_argument("--expect-name", action="append", metavar="NAME",
+                        help="check only these exact names with --compare-prompt, repeatable")
     parser.add_argument("--names", action="store_true", help="show names in prompt comparison")
     parser.add_argument("--agents-file", help="check literal skill references against live registry")
     parser.add_argument("--diagnose", action="store_true", help="inspect live skill discovery errors")
@@ -387,8 +405,8 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if (args.agents_file is not None or args.diagnose or args.compare or args.compare_tree) and args.codex is None:
         parser.error("diagnostics and comparisons require --codex")
-    if args.names and args.compare_prompt is None:
-        parser.error("--names requires --compare-prompt")
+    if (args.names or args.expect_name) and args.compare_prompt is None:
+        parser.error("--names or --expect-name requires --compare-prompt")
     if args.compare_prompt is not None:
         if (args.prompt_input is not None or args.agents_file is not None or args.diagnose
                 or args.compare or args.compare_tree or args.paths):
@@ -424,9 +442,13 @@ def main(argv=None):
             else:
                 with open(args.compare_prompt, "rb") as stream:
                     raw = stream.read(LIMIT + 1)
-            result, code = compare_prompt(message, raw, args.names)
+            result, code = compare_prompt(message, raw, args.names, args.expect_name)
             if args.json:
                 print(json.dumps(result, indent=2))
+            elif args.expect_name:
+                for check in result:
+                    print("Request", check["request"], "registry", check["registry"],
+                          "prompt", check["prompt"], *([ascii(check["name"])] if args.names else []))
             else:
                 for label, value in result.items():
                     if isinstance(value, dict):
