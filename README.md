@@ -6,6 +6,33 @@ one path. Compare the actual entries returned by the
 Related reports include [path-specific disables](https://github.com/openai/codex/issues/23987)
 and [duplicate installations](https://github.com/openai/codex/issues/44172).
 
+## Check the description actually shown in a prompt
+
+A registered skill may appear with shortened or absent descriptive text.
+See [Codex #19679](https://github.com/openai/codex/issues/19679).
+Check for a distinctive phrase near the end of the description.
+Run in a trusted project with a CLI that supports debug prompt-input.
+
+```sh
+codex debug prompt-input | python /tools/skill_scope_check.py --prompt-input - --require-description demo "review exported charts" --json
+```
+
+Repeat --require-description NAME PHRASE to check several requirements
+in order. The tool reports the one-based request number and state only.
+Exit 0 requires every state to be visible. Exit 1 means at least one
+name-missing, ambiguous-name, no-description or phrase-missing result.
+Exit 2 includes invalid arguments, input over 16 MiB and unsupported
+catalog layouts. A saved UTF-8 JSON file also works in place of the dash.
+Keep captures private. Prompts may contain sensitive instructions, and
+command arguments can appear in shell history. Use nonsecret phrases.
+
+This offline mode checks literal case-sensitive substrings in the
+developer message's Available skills list. It expects one skills_instructions
+block and one-line bullets ending with a file reference. It ignores user
+messages, paths and skill bodies. CLI output formats can change. Missing
+text alone does not explain the cause or establish what a different
+session sees. Use --codex separately to inspect discovery.
+
 ## Run locally
 
 Download the release source ZIP, extract it and copy

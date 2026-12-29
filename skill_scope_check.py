@@ -279,10 +279,73 @@ def live(exe):
                 process.kill()
 
 
+def prompt_checks(raw, requests):
+    require(0 < len(raw) <= LIMIT)
+    messages = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=unique)
+    require(isinstance(messages, list))
+    sections = []
+    for item in messages:
+        require(isinstance(item, dict))
+        if item.get("type") != "message" or item.get("role") != "developer":
+            continue
+        require(isinstance(item.get("content"), list))
+        for block in item["content"]:
+            require(isinstance(block, dict))
+            if block.get("type") != "input_text":
+                continue
+            text = block.get("text")
+            require(isinstance(text, str))
+            if "<skills_instructions>" not in text:
+                continue
+            require(text.count("<skills_instructions>") == 1)
+            body, end, _ = text.partition("<skills_instructions>")[2].partition("</skills_instructions>")
+            require(end)
+            lines = body.splitlines()
+            heading = "### Available skills"
+            require(lines.count(heading) == 1)
+            sections.append(lines[lines.index(heading) + 1:])
+    require(len(sections) == 1)
+    catalog = {}
+    for line in sections[0]:
+        if not line.strip():
+            continue
+        if line.startswith("#"):
+            break
+        require(line.startswith("- ") and line.endswith(")"))
+        info, sep, path = line[2:-1].partition(" (file: ")
+        require(sep and path and " (file: " not in path)
+        name, colon, desc = info.partition(": ")
+        if not colon:
+            require(info.endswith(":"))
+            name = info[:-1]
+        require(name)
+        catalog.setdefault(name, []).append(desc)
+    require(catalog)
+    rows = []
+    for number, (name, marker) in enumerate(requests, 1):
+        require(name.strip() and marker.strip())
+        matches = catalog.get(name, [])
+        if not matches:
+            state = "name-missing"
+        elif len(matches) > 1:
+            state = "ambiguous-name"
+        elif not matches[0].strip():
+            state = "no-description"
+        elif marker in matches[0]:
+            state = "visible"
+        else:
+            state = "phrase-missing"
+        rows.append(dict(request=number, state=state))
+    return rows
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--input", help="saved skills/list response, or - for stdin")
+    group.add_argument("--prompt-input", help="saved Codex debug prompt-input JSON, or - for stdin")
+    parser.add_argument("--require-description", nargs=2, action="append", metavar=("NAME", "PHRASE"),
+                        help="check a literal phrase in one rendered skill description, repeatable")
     group.add_argument("--codex", help="absolute trusted native executable for a live check here")
     parser.add_argument("--agents-file", help="check literal skill references against live registry")
     parser.add_argument("--diagnose", action="store_true", help="inspect live skill discovery errors")
@@ -293,7 +356,22 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if (args.agents_file is not None or args.diagnose or args.compare or args.compare_tree) and args.codex is None:
         parser.error("diagnostics and comparisons require --codex")
+    if (args.prompt_input is not None) != bool(args.require_description):
+        parser.error("use --prompt-input with --require-description")
     try:
+        if args.prompt_input is not None:
+            if args.prompt_input == "-":
+                raw = sys.stdin.buffer.read(LIMIT + 1)
+            else:
+                with open(args.prompt_input, "rb") as stream:
+                    raw = stream.read(LIMIT + 1)
+            checks = prompt_checks(raw, args.require_description)
+            if args.json:
+                print(json.dumps(checks, indent=2))
+            else:
+                for check in checks:
+                    print("Request", check["request"], check["state"])
+            return int(any(check["state"] != "visible" for check in checks))
         if args.codex is not None:
             message = live(args.codex)
         elif args.input == "-":

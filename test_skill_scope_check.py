@@ -31,6 +31,46 @@ class Scope(unittest.TestCase):
         self.assertNotIn(b"Traceback", proc.stderr)
         return proc.stdout
 
+    def prompt(self, lines, expected, *args, role="developer"):
+        text = "<skills_instructions>\n### Available skills\n" + lines + "\n</skills_instructions>"
+        msg = dict(type="message", role=role, content=[dict(type="input_text", text=text)])
+        proc = subprocess.run([sys.executable, "-I", check.__file__, "--prompt-input", "-",
+                               "--json", *args], input=json.dumps([msg]).encode(), capture_output=True)
+        self.assertEqual(proc.returncode, expected, proc.stderr)
+        self.assertNotIn(b"private", proc.stdout + proc.stderr)
+        return json.loads(proc.stdout) if proc.stdout else None
+
+    def test_description_visible(self):
+        rows = self.prompt("- plugin:tool: 中文 private (file: /private/a)", 0,
+                           "--require-description", "plugin:tool", "中文")
+        self.assertEqual(rows, [dict(request=1, state="visible")])
+
+    def test_description_only(self):
+        rows = self.prompt("- demo: intro (file: /private/demo)\n- b: (file: b)", 1,
+                           "--require-description", "demo", "private",
+                           "--require-description", "b", "intro",
+                           "--require-description", "other", "intro")
+        self.assertEqual([r["state"] for r in rows],
+                         ["phrase-missing", "no-description", "name-missing"])
+
+    def test_description_duplicate(self):
+        rows = self.prompt("- a: private (file: a)\n- a: private (file: b)", 1,
+                           "--require-description", "a", "private")
+        self.assertEqual(rows[0]["state"], "ambiguous-name")
+
+    def test_description_wrong_role(self):
+        self.prompt("- a: private (file: a)", 2, "--require-description", "a", "private",
+                    role="user")
+
+    def test_description_unknown_format(self):
+        for text in ("", "private", "- a: private", "- a: x (file: aa) (file: bb)"):
+            self.prompt(text, 2, "--require-description", "a", "private")
+
+    def test_description_args(self):
+        self.prompt("- a: private (file: a)", 2)
+        self.cli(2, response(), "--require-description", "a", "private")
+
+
     def test_hidden(self):
         a = dict(skill("/one"), description="private")
         raw = self.cli(1, dict(result=response(a, skill("/two"))), "--json")
