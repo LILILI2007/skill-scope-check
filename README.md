@@ -6,6 +6,40 @@ one path. Compare the actual entries returned by the
 Related reports include [path-specific disables](https://github.com/openai/codex/issues/23987)
 and [duplicate installations](https://github.com/openai/codex/issues/44172).
 
+## Compare discovery with the rendered list
+
+[Codex #19090](https://github.com/openai/codex/issues/19090) describes
+skills that appear on disk but disappear from a session's available list.
+To check all enabled names at once, run both commands with the same
+trusted Codex installation, working directory and environment.
+
+```sh
+/opt/bin/codex debug prompt-input | python /tools/skill_scope_check.py --codex /opt/bin/codex --compare-prompt - --json
+```
+
+Or compare two private UTF-8 JSON captures offline. The registry file
+must contain a skills/list response with exactly one workspace and no
+discovery errors. Only one input can use stdin.
+
+```sh
+python skill_scope_check.py --input registry.json --compare-prompt prompt.json --names
+```
+
+The counts use distinct exact names. For example, if discovery enables
+A and B while the prompt lists A and C, both totals are two. The report
+shows one `missing` (B) and one `prompt_only` (C). `registry_duplicates`
+counts names enabled at several distinct paths. `prompt_duplicates`
+counts names listed more than once. Exit 0 means all four counts are
+zero. Exit 1 signals differences. Exit 2 includes invalid inputs,
+unsupported prompt layouts and incomplete discovery.
+
+By default this comparison prints counts only. Use `--names` privately
+to list affected names. It never prints paths or descriptions.
+The comparison cannot verify which copy was selected, establish why
+the lists differ or infer what a separate desktop session received.
+Plugins, display policies and changing state between captures can also
+cause differences. See the live mode and prompt format limits below.
+
 ## Check the description actually shown in a prompt
 
 A registered skill may appear with shortened or absent descriptive text.

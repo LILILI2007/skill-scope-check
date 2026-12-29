@@ -40,6 +40,52 @@ class Scope(unittest.TestCase):
         self.assertNotIn(b"private", proc.stdout + proc.stderr)
         return json.loads(proc.stdout) if proc.stdout else None
 
+    def compare_catalog(self, status, registry, lines, *args):
+        text = "<skills_instructions>\n### Available skills\n" + lines + "\n</skills_instructions>"
+        msg = dict(type="message", role="developer", content=[dict(type="input_text", text=text)])
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "catalog.json"
+            path.write_bytes(json.dumps([msg]).encode())
+            out = self.cli(status, registry, "--compare-prompt", path, "--json", *args)
+            self.assertNotIn(b"/private", out)
+            return json.loads(out) if out else None
+
+    def test_catalog_matches(self):
+        registry = response(skill("/private/a"), skill("/private/b", False, "other"))
+        row = self.compare_catalog(0, registry, "- demo: (file: /private/doc)")
+        self.assertEqual(row["enabled_names"], 1)
+        self.assertEqual(row["missing"], {"count": 0})
+
+    def test_catalog_equal_counts(self):
+        row = self.compare_catalog(1, response(skill("x")), "- secret: (file: y)")
+        self.assertEqual(row["missing"]["count"], 1)
+        self.assertEqual(row["prompt_only"]["count"], 1)
+        self.assertNotIn("secret", str(row))
+
+    def test_catalog_duplicates(self):
+        row = self.compare_catalog(1, response(skill("x"), skill("y")),
+                                   "- demo: (file: x)\n- demo: (file: y)", "--names")
+        self.assertEqual(row["prompt_duplicates"]["names"], ["demo"])
+        self.assertEqual(row["registry_duplicates"]["names"], ["demo"])
+
+    def test_catalog_disabled(self):
+        row = self.compare_catalog(1, response(skill("x", False)),
+                                   "- demo: (file: x)", "--names")
+        self.assertEqual(row["prompt_only"]["names"], ["demo"])
+
+    def test_catalog_repeated_path(self):
+        self.compare_catalog(0, response(skill("x"), skill("x")), "- demo: (file: x)")
+
+    def test_catalog_invalid(self):
+        self.compare_catalog(2, dict(data=[workspace(), workspace()]), "- a: (file: x)")
+        self.compare_catalog(2, response(skill("x")), "bad")
+        self.compare_catalog(2, dict(data=[dict(workspace(), errors=[{}])]), "- a: (file: x)")
+
+    def test_catalog_options(self):
+        self.cli(2, response(), "--compare-prompt", "-")
+        self.cli(2, response(), "--names")
+        self.cli(2, response(), "--compare-prompt", "x", "--paths")
+
     def test_description_visible(self):
         rows = self.prompt("- plugin:tool: 中文 private (file: /private/a)", 0,
                            "--require-description", "plugin:tool", "中文")

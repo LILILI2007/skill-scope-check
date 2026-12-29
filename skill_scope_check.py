@@ -279,7 +279,7 @@ def live(exe):
                 process.kill()
 
 
-def prompt_checks(raw, requests):
+def prompt_catalog(raw):
     require(0 < len(raw) <= LIMIT)
     messages = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=unique)
     require(isinstance(messages, list))
@@ -321,6 +321,34 @@ def prompt_checks(raw, requests):
         require(name)
         catalog.setdefault(name, []).append(desc)
     require(catalog)
+    return catalog
+
+
+def compare_prompt(message, raw, names=False):
+    rows = audit(message)
+    require(len(rows) == 1)
+    skills = message.get("result", message)["data"][0]["skills"]
+    enabled = {}
+    for skill in skills:
+        if skill["enabled"]:
+            enabled.setdefault(skill["name"], set()).add(skill["path"])
+    catalog = prompt_catalog(raw)
+    groups = {
+        "missing": enabled.keys() - catalog.keys(),
+        "prompt_only": catalog.keys() - enabled.keys(),
+        "registry_duplicates": {key for key, paths in enabled.items() if len(paths) > 1},
+        "prompt_duplicates": {key for key, values in catalog.items() if len(values) > 1},
+    }
+    result = dict(enabled_names=len(enabled), rendered_names=len(catalog))
+    for key, group in groups.items():
+        result[key] = {"count": len(group)}
+        if names:
+            result[key]["names"] = sorted(group)
+    return result, int(any(groups.values()))
+
+
+def prompt_checks(raw, requests):
+    catalog = prompt_catalog(raw)
     rows = []
     for number, (name, marker) in enumerate(requests, 1):
         require(name.strip() and marker.strip())
@@ -347,6 +375,9 @@ def main(argv=None):
     parser.add_argument("--require-description", nargs=2, action="append", metavar=("NAME", "PHRASE"),
                         help="check a literal phrase in one rendered skill description, repeatable")
     group.add_argument("--codex", help="absolute trusted native executable for a live check here")
+    parser.add_argument("--compare-prompt", metavar="FILE",
+                        help="compare enabled registry names with debug prompt-input JSON or -")
+    parser.add_argument("--names", action="store_true", help="show names in prompt comparison")
     parser.add_argument("--agents-file", help="check literal skill references against live registry")
     parser.add_argument("--diagnose", action="store_true", help="inspect live skill discovery errors")
     parser.add_argument("--compare-tree", action="store_true", help="compare all live skill files")
@@ -356,6 +387,14 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if (args.agents_file is not None or args.diagnose or args.compare or args.compare_tree) and args.codex is None:
         parser.error("diagnostics and comparisons require --codex")
+    if args.names and args.compare_prompt is None:
+        parser.error("--names requires --compare-prompt")
+    if args.compare_prompt is not None:
+        if (args.prompt_input is not None or args.agents_file is not None or args.diagnose
+                or args.compare or args.compare_tree or args.paths):
+            parser.error("use --compare-prompt alone with --input or --codex")
+        if args.input == args.compare_prompt == "-":
+            parser.error("only one input can use stdin")
     if (args.prompt_input is not None) != bool(args.require_description):
         parser.error("use --prompt-input with --require-description")
     try:
@@ -379,6 +418,24 @@ def main(argv=None):
         else:
             with open(args.input, "rb") as stream:
                 message = parse(stream.read(LIMIT + 1))
+        if args.compare_prompt is not None:
+            if args.compare_prompt == "-":
+                raw = sys.stdin.buffer.read(LIMIT + 1)
+            else:
+                with open(args.compare_prompt, "rb") as stream:
+                    raw = stream.read(LIMIT + 1)
+            result, code = compare_prompt(message, raw, args.names)
+            if args.json:
+                print(json.dumps(result, indent=2))
+            else:
+                for label, value in result.items():
+                    if isinstance(value, dict):
+                        print(label, value["count"])
+                        for name in value.get("names", []):
+                            print(" ", ascii(name))
+                    else:
+                        print(label, value)
+            return code
         rows = audit(message, args.paths, args.compare, args.compare_tree, args.diagnose, args.agents_file)
     except (ValueError, OSError, RecursionError, subprocess.SubprocessError):
         print("Cannot complete scan. Check executable, input, discovery errors and limits.",
