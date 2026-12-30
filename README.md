@@ -37,6 +37,37 @@ flags duplicate top-level keys and requires nonblank string values for
 name syntax, length, body and actual Codex discovery are outside this
 check. Other YAML loaders can interpret the same scalar differently.
 
+### Check for Codex fields in the wrong file
+
+A skill can appear in discovery even when its tool dependencies or display
+name are absent. See [Codex #62717](https://github.com/openai/codex/issues/62717).
+Use the optional placement check when authoring for Codex.
+
+~~~sh
+python skill_scope_check.py --frontmatter demo/SKILL.md --codex-fields --json
+~~~
+
+A `review-openai-yaml` finding points to a top-level `dependencies`,
+`interface` or `policy` key. Keep the skill name and description in
+`SKILL.md`. Review the corresponding sections in
+[`agents/openai.yaml`](https://developers.openai.com/codex/skills/),
+relative to the skill directory. For example, merge this mapping into
+that file to specify a display name.
+
+~~~yaml
+interface:
+  display_name: "Review test failures"
+~~~
+
+Preserve fields required by other tools. This opt-in review returns 1
+even if the key is intentional. It never opens the companion file,
+checks its values or changes either file. Nested keys are ignored.
+
+In isolated tests with Codex CLI 0.147.0 and 0.180.0-alpha.5.1,
+`skills/list` returned the test dependency and display name only when
+placed in the companion file. Those responses did not expose the policy.
+Discovery alone cannot establish invocation behavior or tool availability.
+
 ## Compare discovery with the rendered list
 
 [Codex #19090](https://github.com/openai/codex/issues/19090) describes

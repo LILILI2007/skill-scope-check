@@ -443,7 +443,7 @@ def prompt_checks(raw, requests):
     return rows
 
 
-def check_header(filename, yaml):
+def check_header(filename, yaml, codex_fields=False):
     path = Path(filename)
     require(stat.S_ISREG(regular_entry(path).st_mode))
     with path.open("rb") as stream:
@@ -469,6 +469,8 @@ def check_header(filename, yaml):
         if field_name in seen:
             problems.append(dict(issue="duplicate-key", line=line))
         seen.add(field_name)
+        if codex_fields and field_name in ("dependencies", "interface", "policy"):
+            problems.append(dict(issue="review-openai-yaml", field=field_name, line=line))
         if field_name not in ("name", "description"):
             continue
         if not isinstance(value, yaml.ScalarNode) or value.tag != prefix + "str":
@@ -491,7 +493,7 @@ def headers(args):
         return 2
     rows = []
     for index, filename in enumerate(args.frontmatter, 1):
-        row = dict(index=index, findings=check_header(filename, yaml))
+        row = dict(index=index, findings=check_header(filename, yaml, args.codex_fields))
         if args.paths:
             row["path"] = filename
         rows.append(row)
@@ -512,6 +514,8 @@ def main(argv=None):
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--frontmatter", action="append", metavar="FILE",
                        help="check SKILL.md field types with PyYAML, repeatable")
+    parser.add_argument("--codex-fields", action="store_true",
+                        help="flag top-level Codex sidecar fields in --frontmatter files")
     group.add_argument("--input", help="saved skills/list response, or - for stdin")
     group.add_argument("--prompt-input", help="saved Codex debug prompt-input JSON, or - for stdin")
     parser.add_argument("--require-description", nargs=2, action="append", metavar=("NAME", "PHRASE"),
@@ -539,6 +543,8 @@ def main(argv=None):
     if args.compare_errors is not None and (args.input is None or args.compare_prompt is not None
                                             or args.input == args.compare_errors == "-"):
         parser.error("--compare-errors requires --input and two distinct input streams")
+    if args.codex_fields and not args.frontmatter:
+        parser.error("--codex-fields requires --frontmatter")
     if args.frontmatter and args.compare_prompt is not None:
         parser.error("--compare-prompt requires --input or --codex")
     if (args.agents_file is not None or args.diagnose or args.compare or args.compare_tree) and args.codex is None:

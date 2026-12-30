@@ -482,6 +482,29 @@ class HeaderTests(unittest.TestCase):
         self.assertEqual(check.check_header(self.path, self.yaml)[0]["issue"],
                          "header-missing-or-too-long")
 
+    def test_sidecar_fields(self):
+        self.assertEqual(self.issues("name: x\ndescription: hi\ndependencies: {tools: []}\n"
+                                     "interface: {}\npolicy: {}\nother: {}"), [])
+        rows = check.check_header(self.path, self.yaml, codex_fields=True)
+        self.assertEqual(rows, [dict(issue="review-openai-yaml", field=key, line=index)
+                                for index, key in enumerate(("dependencies", "interface", "policy"), 4)])
+
+    def test_nested_and_quoted(self):
+        self.issues('name: x\ndescription: policy\nmetadata:\n  interface: {}\n"dependencies": map')
+        rows = check.check_header(self.path, self.yaml, codex_fields=True)
+        self.assertEqual(rows, [dict(issue="review-openai-yaml", field="dependencies", line=6)])
+
+    def test_codex_field_cli(self):
+        self.issues("name: x\ndescription: hi\ninterface: {display_name: PRIVATE}")
+        args = [sys.executable, check.__file__, "--codex-fields"]
+        p = subprocess.run(args + ["--input", "-"], input=b"", capture_output=True)
+        self.assertEqual(p.returncode, 2)
+        self.assertIn(b"requires --frontmatter", p.stderr)
+        p = subprocess.run(args + ["--frontmatter", str(self.path)], capture_output=True)
+        self.assertEqual(p.returncode, 1)
+        self.assertIn(b"review-openai-yaml interface", p.stdout)
+        self.assertNotIn(b"PRIVATE", p.stdout + p.stderr)
+
     def test_private_batch(self):
         self.issues("name: x\ndescription: !secret secret")
         result = subprocess.run([sys.executable, check.__file__, "--frontmatter", str(self.path),
