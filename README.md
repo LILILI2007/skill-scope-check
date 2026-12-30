@@ -6,6 +6,37 @@ one path. Compare the actual entries returned by the
 Related reports include [path-specific disables](https://github.com/openai/codex/issues/23987)
 and [duplicate installations](https://github.com/openai/codex/issues/44172).
 
+## Check local headers before discovery
+
+A skill can fail validation before it appears in the registry.
+See [unquoted names](https://github.com/openai/codex/issues/64757)
+and [template descriptions](https://github.com/openai/codex/issues/37052).
+Install PyYAML in your virtual environment for this optional mode only.
+
+```sh
+python -m pip install PyYAML==6.0.3
+python skill_scope_check.py --frontmatter ./on/SKILL.md --frontmatter ./demo/SKILL.md --json
+```
+
+For example, `name: on` produces `expected-string` with type `bool`.
+Quote the name as `name: "on"`. Replace a sequence like
+`description: [TODO: explain usage]` with a real string such as
+`description: "Explain build failures when a local test run fails."`
+
+Reports use one-based file numbers in argument order and key lines
+where available. Add `--paths` to include filenames. Exit 0 means no
+findings, 1 means review the findings, 2 means an incomplete check
+(such as missing dependency or unreadable file).
+
+Use trusted local regular files with stable ancestors. The UTF-8 YAML
+header must begin at byte zero and end within 64 KiB with a standalone
+`---` line (LF or CRLF). The check composes PyYAML SafeLoader nodes
+without constructing objects. It requires string keys at the top level,
+flags duplicate top-level keys and requires nonblank string values for
+`name` and `description`. Merge keys are unsupported. Other fields,
+name syntax, length, body and actual Codex discovery are outside this
+check. Other YAML loaders can interpret the same scalar differently.
+
 ## Compare discovery with the rendered list
 
 [Codex #19090](https://github.com/openai/codex/issues/19090) describes
@@ -106,7 +137,8 @@ session sees. Use --codex separately to inspect discovery.
 ## Run locally
 
 Download the release source ZIP, extract it and copy
-`skill_scope_check.py` anywhere. Use Python 3.9+ with the standard library.
+`skill_scope_check.py` anywhere. Use Python 3.9+ with the standard library
+for all modes except `--frontmatter`.
 Run from the workspace you want to inspect. Supply the absolute path to a
 trusted native Codex CLI executable. On Windows use the actual codex.exe
 for the installation you want to inspect. Check its version, particularly
@@ -222,7 +254,7 @@ These are hints based on specific English messages and file prefixes.
 For recognized encoding and delimiter errors the tool reads at most
 65,537 bytes of a regular SKILL.md at an absolute path. Use trusted
 ancestors. Up to 256 discovery errors are supported per workspace.
-No YAML parsing or automatic repair. Recheck after editing. A skill
+The live diagnostic does no YAML parsing or automatic repair. Recheck after editing. A skill
 silently omitted by the loader will have no diagnostic.
 
 

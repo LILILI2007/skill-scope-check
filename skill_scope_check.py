@@ -389,9 +389,75 @@ def prompt_checks(raw, requests):
     return rows
 
 
+def check_header(filename, yaml):
+    path = Path(filename)
+    require(stat.S_ISREG(regular_entry(path).st_mode))
+    with path.open("rb") as stream:
+        data = stream.read(65537)
+    match = re.match(rb"---\r?\n(.*?)^---\r?$", data[:65536], re.M | re.S)
+    if not match or (match.end() == 65536 and data[65536:65537] not in (b"", b"\n")):
+        return [{"issue": "header-missing-or-too-long"}]
+    try:
+        root = yaml.compose(match[1].decode("utf-8"), Loader=yaml.SafeLoader)
+    except (yaml.YAMLError, UnicodeError, RecursionError):
+        return [{"issue": "invalid-yaml"}]
+    prefix = "tag:yaml.org,2002:"
+    if not isinstance(root, yaml.MappingNode) or root.tag != prefix + "map":
+        return [{"issue": "expected-mapping"}]
+    seen = set()
+    problems = []
+    for key, value in root.value:
+        line = key.start_mark.line + 2
+        if not isinstance(key, yaml.ScalarNode) or key.tag != prefix + "str":
+            problems.append(dict(issue="unsupported-key", line=line))
+            continue
+        field_name = key.value
+        if field_name in seen:
+            problems.append(dict(issue="duplicate-key", line=line))
+        seen.add(field_name)
+        if field_name not in ("name", "description"):
+            continue
+        if not isinstance(value, yaml.ScalarNode) or value.tag != prefix + "str":
+            kind = next((t for t in ("bool", "int", "float", "null", "seq", "map", "timestamp")
+                         if value.tag == prefix + t), "other")
+            problems.append(dict(issue="expected-string", line=line, field=field_name, actual=kind))
+        elif not value.value.strip():
+            problems.append(dict(issue="blank", line=line, field=field_name))
+    for key in ("name", "description"):
+        if key not in seen:
+            problems.append(dict(issue="missing", field=key))
+    return problems
+
+
+def headers(args):
+    try:
+        import yaml
+    except ImportError:
+        print("--frontmatter requires PyYAML. See README for installation.", file=sys.stderr)
+        return 2
+    rows = []
+    for index, filename in enumerate(args.frontmatter, 1):
+        row = dict(index=index, findings=check_header(filename, yaml))
+        if args.paths:
+            row["path"] = filename
+        rows.append(row)
+    if args.json:
+        print(json.dumps(rows, indent=2))
+    else:
+        for row in rows:
+            print("File", row["index"], "findings", len(row["findings"]),
+                  ascii(row["path"]) if args.paths else "")
+            for item in row["findings"]:
+                print(" ", item["issue"], item.get("field", ""), item.get("actual", ""),
+                      "line " + str(item["line"]) if "line" in item else "")
+    return int(any(row["findings"] for row in rows))
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     group = parser.add_mutually_exclusive_group(required=True)
+    group.add_argument("--frontmatter", action="append", metavar="FILE",
+                       help="check SKILL.md field types with PyYAML, repeatable")
     group.add_argument("--input", help="saved skills/list response, or - for stdin")
     group.add_argument("--prompt-input", help="saved Codex debug prompt-input JSON, or - for stdin")
     parser.add_argument("--require-description", nargs=2, action="append", metavar=("NAME", "PHRASE"),
@@ -411,6 +477,8 @@ def main(argv=None):
     parser.add_argument("--paths", action="store_true", help="include local paths in output")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
+    if args.frontmatter and args.compare_prompt is not None:
+        parser.error("--compare-prompt requires --input or --codex")
     if (args.agents_file is not None or args.diagnose or args.compare or args.compare_tree) and args.codex is None:
         parser.error("diagnostics and comparisons require --codex")
     if args.expect_scope and not args.expect_name:
@@ -426,6 +494,8 @@ def main(argv=None):
     if (args.prompt_input is not None) != bool(args.require_description):
         parser.error("use --prompt-input with --require-description")
     try:
+        if args.frontmatter:
+            return headers(args)
         if args.prompt_input is not None:
             if args.prompt_input == "-":
                 raw = sys.stdin.buffer.read(LIMIT + 1)

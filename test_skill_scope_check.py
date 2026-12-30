@@ -404,5 +404,51 @@ class ReferenceTests(unittest.TestCase):
 
 
 
+class HeaderTests(unittest.TestCase):
+    def setUp(self):
+        try:
+            import yaml
+        except ImportError:
+            self.skipTest("install PyYAML for header checks")
+        self.yaml = yaml
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.path = Path(temp.name) / "SKILL.md"
+
+    def issues(self, text):
+        self.path.write_bytes(("---\r\n" + text.replace("\n", "\r\n") + "\r\n---").encode())
+        return check.check_header(self.path, self.yaml)
+
+    def test_types(self):
+        for name, kind in [("on", "bool"), ("12", "int"), ("null", "null"),
+                           ("2020-01-01", "timestamp")]:
+            first, second = self.issues("name: " + name + "\ndescription: [TODO: secret]")
+            self.assertEqual(first, dict(line=2, issue="expected-string", field="name", actual=kind))
+            self.assertEqual(second, dict(line=3, issue="expected-string", field="description", actual="seq"))
+
+    def test_strings(self):
+        self.assertEqual(self.issues('name: "on"\ndescription: >\n  hello: world\n  ---'), [])
+
+    def test_invalid(self):
+        for text, issue in [("[secret", "invalid-yaml"), ("[]", "expected-mapping"),
+                            ("name: x\nname: x", "duplicate-key"), ("{}", "missing"),
+                            ('name: "  "', "blank"), ("<<: {}", "unsupported-key")]:
+            self.assertEqual(self.issues(text)[0]["issue"], issue)
+
+    def test_limits(self):
+        self.path.write_bytes(b"---\nname: ok\ndescription: " + b"a" * 65536 + b"\n---")
+        self.assertEqual(check.check_header(self.path, self.yaml)[0]["issue"],
+                         "header-missing-or-too-long")
+
+    def test_private_batch(self):
+        self.issues("name: x\ndescription: !secret secret")
+        result = subprocess.run([sys.executable, check.__file__, "--frontmatter", str(self.path),
+                                 "--frontmatter", str(self.path), "--json"], capture_output=True)
+        self.assertEqual(result.returncode, 1)
+        self.assertNotIn(b"secret", result.stdout + result.stderr)
+        self.assertEqual([r["index"] for r in json.loads(result.stdout)], [1, 2])
+        self.assertNotIn(b'"path"', result.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()
