@@ -258,6 +258,41 @@ The live diagnostic does no YAML parsing or automatic repair. Recheck after edit
 silently omitted by the loader will have no diagnostic.
 
 
+## Do the same skills fail twice?
+
+[Codex #36755](https://github.com/openai/codex/issues/36755) reports
+different failures across startups. From a trusted workspace, start
+two consecutive app servers with forced discovery and compare errors.
+
+```sh
+python skill_scope_check.py --codex /opt/bin/codex --repeat-errors --json
+```
+
+To compare before and after a repair, use two private skills/list JSON
+responses with one identical workspace path each. The offline mode
+never opens paths mentioned inside the captures.
+
+```sh
+python skill_scope_check.py --input before.json --compare-errors after.json --paths
+```
+
+Each row tracks an exact path with errors in either run. Paths are
+hidden unless requested. `listed` includes disabled entries. An
+`error -> listed` transition means the registry returned that path
+on the second run. `error -> absent` means it was neither returned
+nor reported as an error. Renames or path spelling changes can yield
+separate rows. A path both listed and failing in one snapshot is
+ambiguous and rejected. Each snapshot supports up to 256 errors.
+
+The hints `open-file-limit`, `access-denied` and `file-missing` also
+appear in live `--diagnose`. They match selected English read errors.
+Check system limits, permissions or availability accordingly. Other
+messages may give `other`. Changing failures alone cannot establish
+a cause. No raw messages are printed. Exit 0 means neither capture
+reported errors. Exit 2 with rows means at least one incomplete
+capture, even if every failure cleared. Exit 2 without rows indicates
+a failed comparison. This mode does not check duplicate names.
+
 ## When the documents match
 
 Two matching SKILL.md files can call different scripts. In a trusted

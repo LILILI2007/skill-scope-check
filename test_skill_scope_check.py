@@ -286,6 +286,48 @@ class Scope(unittest.TestCase):
         self.cli(2, response(), "--compare-tree")
 
 
+    def test_transitions(self):
+        before = response(skill("e"))
+        after = response(skill("c", False))
+        before["data"][0]["errors"] = [dict(path=p, message="private") for p in "abc"]
+        after["data"][0]["errors"] = [dict(path=p, message="private") for p in "ade"]
+        rows = check.compare_errors(before, after, False)
+        self.assertEqual([(r["before"], r["after"]) for r in rows],
+                         [("error", "error"), ("error", "absent"), ("error", "listed"),
+                          ("absent", "error"), ("listed", "error")])
+        self.assertNotIn("private", str(rows))
+        self.assertNotIn("path", str(rows))
+
+    def test_read_hints(self):
+        for reason, expected in [("Too many open files (os error 24)", "open-file-limit"),
+                                 ("Permission denied", "access-denied"),
+                                 ("No such file or directory", "file-missing"),
+                                 ("unknown (os error 24)", "loader-error")]:
+            err = dict(path="private", message="failed to read file: " + reason)
+            self.assertEqual(check.diagnostic(err, False), dict(kind=expected))
+
+    def test_error_capture(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "after.json"
+            args = ["--compare-errors", str(path), "--json"]
+            path.write_text(json.dumps(response()))
+            self.assertEqual(json.loads(self.cli(0, response(), *args)), [])
+            before = response()
+            before["data"][0]["errors"] = [dict(path="private", message="missing YAML frontmatter")]
+            out = self.cli(2, before, *args)
+            self.assertNotIn(b"private", out)
+            self.assertEqual(json.loads(out)[0]["after"], "absent")
+            before["data"][0]["cwd"] = "different"
+            self.assertEqual(self.cli(2, before, *args), b"")
+
+    def test_error_conflicts(self):
+        data = response(skill("x"))
+        data["data"][0]["errors"] = [dict(path="x", message="private")]
+        with self.assertRaises(ValueError):
+            check.compare_errors(response(), data, True)
+        self.cli(2, response(), "--compare-errors", "-")
+        self.cli(2, response(), "--repeat-errors")
+
     def test_diagnostic_headers(self):
         doc = self.roots(1)[0]
         for data, kind in [(b"", "check-opening"), (b"---\n", "check-closing"),

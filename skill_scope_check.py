@@ -128,6 +128,59 @@ def header_issue(path):
     return "check-frontmatter"
 
 
+def error_snapshot(message):
+    result = message.get("result", message)
+    require(isinstance(result, dict))
+    data = result.get("data")
+    require(isinstance(data, list) and len(data) == 1 and isinstance(data[0], dict))
+    row = data[0]
+    skills, errors = row.get("skills"), row.get("errors")
+    require(isinstance(skills, list) and isinstance(errors, list) and len(errors) <= 256)
+    loaded, failed = set(), {}
+    for skill in skills:
+        require(isinstance(skill, dict) and isinstance(skill.get("enabled"), bool))
+        field(skill, "name")
+        field(skill, "scope")
+        loaded.add(field(skill, "path"))
+    for error in errors:
+        require(isinstance(error, dict))
+        path = field(error, "path")
+        require(path not in loaded)
+        failed.setdefault(path, set()).add(read_hint(field(error, "message")))
+    return field(row, "cwd"), loaded, failed
+
+
+def read_hint(message):
+    if message == "missing field \x60description\x60":
+        return "check-description"
+    if message.startswith("failed to read file: "):
+        reason = message[len("failed to read file: "):].lower()
+        if reason.startswith("too many open files"):
+            return "open-file-limit"
+        if reason.startswith(("permission denied", "access is denied")):
+            return "access-denied"
+        if reason.startswith(("no such file or directory", "the system cannot find the file")):
+            return "file-missing"
+    return "other"
+
+
+def compare_errors(before, after, paths):
+    cwd, loaded, failed = error_snapshot(before)
+    new_cwd, new_loaded, new_failed = error_snapshot(after)
+    require(cwd == new_cwd)
+    rows = []
+    for path in sorted(failed.keys() | new_failed.keys()):
+        row = {}
+        for label, present, errors in (("before", loaded, failed), ("after", new_loaded, new_failed)):
+            row[label] = "error" if path in errors else "listed" if path in present else "absent"
+            if path in errors:
+                row[label + "_hints"] = sorted(errors[path])
+        if paths:
+            row["path"] = path
+        rows.append(row)
+    return rows
+
+
 def diagnostic(error, paths):
     require(isinstance(error, dict))
     name = field(error, "path")
@@ -137,7 +190,8 @@ def diagnostic(error, paths):
     elif message.startswith(("missing YAML frontmatter", "failed to read file: invalid utf-8")):
         kind = header_issue(Path(name))
     else:
-        kind = "loader-error"
+        hint = read_hint(message)
+        kind = "loader-error" if hint == "other" else hint
     result = dict(kind=kind)
     if paths:
         result["path"] = name
@@ -472,11 +526,19 @@ def main(argv=None):
     parser.add_argument("--names", action="store_true", help="show names in prompt comparison")
     parser.add_argument("--agents-file", help="check literal skill references against live registry")
     parser.add_argument("--diagnose", action="store_true", help="inspect live skill discovery errors")
+    parser.add_argument("--compare-errors", metavar="FILE", help="compare --input with a later skills/list capture")
+    parser.add_argument("--repeat-errors", action="store_true", help="compare two fresh --codex discovery runs")
     parser.add_argument("--compare-tree", action="store_true", help="compare all live skill files")
     parser.add_argument("--compare", action="store_true", help="compare live SKILL.md bytes")
     parser.add_argument("--paths", action="store_true", help="include local paths in output")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
+    if args.repeat_errors and (args.codex is None or args.compare_prompt is not None or args.diagnose
+                               or args.compare or args.compare_tree or args.agents_file is not None):
+        parser.error("use --repeat-errors alone with --codex")
+    if args.compare_errors is not None and (args.input is None or args.compare_prompt is not None
+                                            or args.input == args.compare_errors == "-"):
+        parser.error("--compare-errors requires --input and two distinct input streams")
     if args.frontmatter and args.compare_prompt is not None:
         parser.error("--compare-prompt requires --input or --codex")
     if (args.agents_file is not None or args.diagnose or args.compare or args.compare_tree) and args.codex is None:
@@ -516,6 +578,24 @@ def main(argv=None):
         else:
             with open(args.input, "rb") as stream:
                 message = parse(stream.read(LIMIT + 1))
+        if args.compare_errors is not None or args.repeat_errors:
+            if args.repeat_errors:
+                after = live(args.codex)
+            elif args.compare_errors == "-":
+                after = parse(sys.stdin.buffer.read(LIMIT + 1))
+            else:
+                with open(args.compare_errors, "rb") as stream:
+                    after = parse(stream.read(LIMIT + 1))
+            changes = compare_errors(message, after, args.paths)
+            if args.json:
+                print(json.dumps(changes, indent=2))
+            else:
+                print("Paths with errors", len(changes))
+                for row in changes:
+                    print(row["before"], *row.get("before_hints", []), "->",
+                          row["after"], *row.get("after_hints", []),
+                          ascii(row["path"]) if args.paths else "")
+            return 2 if changes else 0
         if args.compare_prompt is not None:
             if args.compare_prompt == "-":
                 raw = sys.stdin.buffer.read(LIMIT + 1)
