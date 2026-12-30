@@ -37,6 +37,31 @@ flags duplicate top-level keys and requires nonblank string values for
 name syntax, length, body and actual Codex discovery are outside this
 check. Other YAML loaders can interpret the same scalar differently.
 
+### Check names before installing a batch of skills
+
+~~~sh
+python skill_scope_check.py --codex-names --frontmatter one/SKILL.md --frontmatter two/SKILL.md --json
+~~~
+
+The optional check trims whitespace, collapses whitespace runs to one
+space and compares names case-sensitively. It does not print names.
+Combine with `--codex-fields` to review field placement too.
+
+* `name-too-long` gives the normalized Unicode code point count in
+  `actual` and a limit of 64. Shorten the name and update references.
+* `same-name` gives the first file number in `first_index`. Even a
+  nonbreaking space can collapse to an ordinary space. Check whether
+  both copies are intentional. This finding does not imply rejection.
+
+The batch comparison covers only supplied documents with one nonblank
+string name within the limit. Repeating a path repeats the check.
+Two isolated Codex CLI versions (0.147.0 and 0.180.0-alpha.5.1)
+rejected 65-character local names and listed normalized duplicates.
+Both accepted a 4097-character description in this test.
+[Plugin reports](https://github.com/openai/codex/issues/25996) can
+involve additional prefixes or different limits. The check measures
+the declared name only. It cannot predict plugin transformations.
+
 ### Check for Codex fields in the wrong file
 
 A skill can appear in discovery even when its tool dependencies or display

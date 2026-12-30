@@ -505,6 +505,38 @@ class HeaderTests(unittest.TestCase):
         self.assertIn(b"review-openai-yaml interface", p.stdout)
         self.assertNotIn(b"PRIVATE", p.stdout + p.stderr)
 
+    def test_length(self):
+        for n in (64, 65):
+            self.issues('name: "  ' + "é" * n + '  "\ndescription: sample')
+            rows = check.check_header(self.path, self.yaml, names={})
+            expected = dict(issue="name-too-long", line=2, field="name", actual=65, limit=64)
+            self.assertEqual(rows, [expected] if n == 65 else [])
+
+    def test_duplicates(self):
+        names = {}
+        for i, name in enumerate(("a b", "A b", "a   b", "a\u00a0b"), 1):
+            self.issues(f'name: "{name}"\ndescription: sample')
+            rows = check.check_header(self.path, self.yaml, names=names, index=i)
+            self.assertEqual(rows, [dict(issue="same-name", field="name", line=2,
+                                         first_index=1)] if i > 2 else [])
+
+    def test_ambiguous_keys(self):
+        names = {}
+        self.issues("name: a\nname: b\ndescription: sample")
+        rows = check.check_header(self.path, self.yaml, names=names)
+        self.assertEqual(rows, [dict(issue="duplicate-key", line=3)])
+        self.assertEqual(names, {})
+
+    def test_names_cli(self):
+        self.issues("name: PRIVATE\ndescription: hi")
+        args = [sys.executable, check.__file__, "--codex-names"]
+        p = subprocess.run(args + ["--input", "-"], input=b"", capture_output=True)
+        self.assertIn(b"requires --frontmatter", p.stderr)
+        p = subprocess.run(args + ["--frontmatter", str(self.path)] * 2, capture_output=True)
+        self.assertEqual(p.returncode, 1)
+        self.assertIn(b"First seen in file 1", p.stdout)
+        self.assertNotIn(b"PRIVATE", p.stdout + p.stderr)
+
     def test_private_batch(self):
         self.issues("name: x\ndescription: !secret secret")
         result = subprocess.run([sys.executable, check.__file__, "--frontmatter", str(self.path),

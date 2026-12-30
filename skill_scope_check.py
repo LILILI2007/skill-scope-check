@@ -443,7 +443,7 @@ def prompt_checks(raw, requests):
     return rows
 
 
-def check_header(filename, yaml, codex_fields=False):
+def check_header(filename, yaml, codex_fields=False, *, names=None, index=1):
     path = Path(filename)
     require(stat.S_ISREG(regular_entry(path).st_mode))
     with path.open("rb") as stream:
@@ -460,12 +460,15 @@ def check_header(filename, yaml, codex_fields=False):
         return [{"issue": "expected-mapping"}]
     seen = set()
     problems = []
+    candidates = []
     for key, value in root.value:
         line = key.start_mark.line + 2
         if not isinstance(key, yaml.ScalarNode) or key.tag != prefix + "str":
             problems.append(dict(issue="unsupported-key", line=line))
             continue
         field_name = key.value
+        if field_name == "name":
+            candidates.append((line, value))
         if field_name in seen:
             problems.append(dict(issue="duplicate-key", line=line))
         seen.add(field_name)
@@ -479,6 +482,18 @@ def check_header(filename, yaml, codex_fields=False):
             problems.append(dict(issue="expected-string", line=line, field=field_name, actual=kind))
         elif not value.value.strip():
             problems.append(dict(issue="blank", line=line, field=field_name))
+    if names is not None and len(candidates) == 1:
+        line, node = candidates[0]
+        if isinstance(node, yaml.ScalarNode) and node.tag == prefix + "str":
+            normalized = " ".join(node.value.split())
+            if len(normalized) > 64:
+                problems.append(dict(issue="name-too-long", line=line, field="name",
+                                     actual=len(normalized), limit=64))
+            elif normalized:
+                first = names.setdefault(normalized, index)
+                if first != index:
+                    problems.append(dict(issue="same-name", line=line, field="name",
+                                         first_index=first))
     for key in ("name", "description"):
         if key not in seen:
             problems.append(dict(issue="missing", field=key))
@@ -492,8 +507,10 @@ def headers(args):
         print("--frontmatter requires PyYAML. See README for installation.", file=sys.stderr)
         return 2
     rows = []
+    names = {} if args.codex_names else None
     for index, filename in enumerate(args.frontmatter, 1):
-        row = dict(index=index, findings=check_header(filename, yaml, args.codex_fields))
+        issues = check_header(filename, yaml, args.codex_fields, names=names, index=index)
+        row = dict(index=index, findings=issues)
         if args.paths:
             row["path"] = filename
         rows.append(row)
@@ -506,6 +523,8 @@ def headers(args):
             for item in row["findings"]:
                 print(" ", item["issue"], item.get("field", ""), item.get("actual", ""),
                       "line " + str(item["line"]) if "line" in item else "")
+                if "first_index" in item:
+                    print("    First seen in file", item["first_index"])
     return int(any(row["findings"] for row in rows))
 
 
@@ -514,6 +533,8 @@ def main(argv=None):
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--frontmatter", action="append", metavar="FILE",
                        help="check SKILL.md field types with PyYAML, repeatable")
+    parser.add_argument("--codex-names", action="store_true",
+                        help="check normalized name length and duplicates across --frontmatter inputs")
     parser.add_argument("--codex-fields", action="store_true",
                         help="flag top-level Codex sidecar fields in --frontmatter files")
     group.add_argument("--input", help="saved skills/list response, or - for stdin")
@@ -543,6 +564,8 @@ def main(argv=None):
     if args.compare_errors is not None and (args.input is None or args.compare_prompt is not None
                                             or args.input == args.compare_errors == "-"):
         parser.error("--compare-errors requires --input and two distinct input streams")
+    if args.codex_names and not args.frontmatter:
+        parser.error("--codex-names requires --frontmatter")
     if args.codex_fields and not args.frontmatter:
         parser.error("--codex-fields requires --frontmatter")
     if args.frontmatter and args.compare_prompt is not None:
