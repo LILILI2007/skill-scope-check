@@ -93,6 +93,40 @@ In isolated tests with Codex CLI 0.147.0 and 0.180.0-alpha.5.1,
 placed in the companion file. Those responses did not expose the policy.
 Discovery alone cannot establish invocation behavior or tool availability.
 
+### Check agents/openai.yaml directly
+
+With PyYAML installed, check each trusted metadata file explicitly:
+
+~~~sh
+python skill_scope_check.py --openai-yaml demo/agents/openai.yaml --json
+~~~
+
+Repeat --openai-yaml for multiple files. Use separately from --frontmatter.
+With Codex CLI 0.147.0 and 0.180.0-alpha.5.1, a skill with the string
+"false" for policy.allow_implicit_invocation still appeared in skills/list,
+but the interface metadata disappeared. Use a YAML boolean instead:
+
+~~~yaml
+interface:
+  display_name: "Build review"
+policy:
+  allow_implicit_invocation: false
+~~~
+
+The check reviews the three optional mappings interface, policy and
+dependencies. Use nonblank strings for display_name, short_description,
+default_prompt, icon_small, icon_large and brand_color. Quote string
+values to avoid YAML type surprises. Use true or false for the invocation
+flag. Each entry in dependencies.tools needs string type and value fields.
+Optional description, transport and url are checked as strings too.
+
+Findings include one-based lines and tool indices. Paths require --paths.
+Field values are omitted. Exit 0 means clean, 1 means findings and 2
+means the check could not run. Use regular UTF-8 files up to 64 KiB
+without aliases. Duplicate known keys are flagged. Unknown fields are
+ignored. This conservative authoring check does not verify URLs, icons,
+tool availability, discovery or invocation behavior.
+
 ## Compare discovery with the rendered list
 
 [Codex #19090](https://github.com/openai/codex/issues/19090) describes

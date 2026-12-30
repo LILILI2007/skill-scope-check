@@ -457,6 +457,38 @@ class HeaderTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.path = Path(temp.name) / "SKILL.md"
 
+    def sidecar(self, text):
+        self.path.write_bytes(text.encode())
+        return check.check_sidecar(self.path, self.yaml)
+
+    def test_sidecar_valid(self):
+        self.assertEqual(self.sidecar("policy: {allow_implicit_invocation: false}\n"
+                                     "interface: {display_name: Sample}\n"
+                                     "dependencies: {tools: [{type: mcp, value: sample}]}\n"
+                                     "other: 2"), [])
+
+    def test_sidecar_policy(self):
+        for value in ['"false"', 'off', '0', '[]']:
+            self.assertEqual(self.sidecar("policy:\n  allow_implicit_invocation: " + value),
+                             [dict(issue="expected-boolean", field="policy.allow_implicit_invocation",
+                                   line=2)])
+
+    def test_sidecar_dependencies(self):
+        rows = self.sidecar("dependencies:\n  tools:\n  - type: mcp\n  - value: ''\n")
+        self.assertEqual([x["field"] for x in rows], [
+            "dependencies.tools[1].value", "dependencies.tools[2].type", "dependencies.tools[2].value"])
+        self.assertEqual(self.sidecar("dependencies: {tools: 1}")[0]["issue"], "expected-list")
+
+    def test_sidecar_duplicates(self):
+        rows = self.sidecar("interface:\n  display_name: private\n  display_name: []")
+        self.assertEqual([x["issue"] for x in rows], ["duplicate-key", "expected-string"])
+        self.assertNotIn("private", str(rows))
+
+    def test_sidecar_limits(self):
+        for data, code in [("", "expected-mapping"), ("interface: [", "invalid-yaml"),
+                           ("a: &x b\nb: *x", "unsupported-alias"), (" " * 65537, "sidecar-too-large")]:
+            self.assertEqual(self.sidecar(data)[0]["issue"], code)
+
     def issues(self, text):
         self.path.write_bytes(("---\r\n" + text.replace("\n", "\r\n") + "\r\n---").encode())
         return check.check_header(self.path, self.yaml)

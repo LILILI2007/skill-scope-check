@@ -500,16 +500,91 @@ def check_header(filename, yaml, codex_fields=False, *, names=None, index=1):
     return problems
 
 
+def check_sidecar(filename, yaml):
+    path = Path(filename)
+    require(stat.S_ISREG(regular_entry(path).st_mode))
+    with path.open("rb") as stream:
+        data = stream.read(65537)
+    if len(data) > 65536:
+        return [{"issue": "sidecar-too-large"}]
+    try:
+        text = data.decode("utf-8")
+        if any(isinstance(token, yaml.tokens.AliasToken) for token in yaml.scan(text)):
+            return [{"issue": "unsupported-alias"}]
+        root = yaml.compose(text, Loader=yaml.SafeLoader)
+    except (yaml.YAMLError, UnicodeError, RecursionError):
+        return [{"issue": "invalid-yaml"}]
+    problems = []
+    prefix = "tag:yaml.org,2002:"
+
+    def issue(code, field, node):
+        problems.append(dict(issue=code, field=field,
+                             line=node.start_mark.line + 1 if node else 1))
+
+    def mapping(node, field, known):
+        if not isinstance(node, yaml.MappingNode) or node.tag != prefix + "map":
+            issue("expected-mapping", field, node)
+            return {}
+        result = {}
+        for key, value in node.value:
+            if not isinstance(key, yaml.ScalarNode) or key.tag != prefix + "str":
+                issue("unsupported-key", field, key)
+            elif key.value in known:
+                if key.value in result:
+                    issue("duplicate-key", field + "." + key.value, key)
+                result[key.value] = value
+        return result
+
+    def strings(fields, parent):
+        for key, node in fields.items():
+            if not isinstance(node, yaml.ScalarNode) or node.tag != prefix + "str":
+                issue("expected-string", parent + "." + key, node)
+            elif not node.value.strip():
+                issue("blank", parent + "." + key, node)
+
+    sections = mapping(root, "document", {"interface", "policy", "dependencies"})
+    if "interface" in sections:
+        keys = {"display_name", "short_description", "default_prompt",
+                "icon_small", "icon_large", "brand_color"}
+        strings(mapping(sections["interface"], "interface", keys), "interface")
+    if "policy" in sections:
+        key = "allow_implicit_invocation"
+        value = mapping(sections["policy"], "policy", {key}).get(key)
+        if value is not None and not (isinstance(value, yaml.ScalarNode)
+                                      and value.tag == prefix + "bool"
+                                      and value.value.lower() in ("true", "false")):
+            issue("expected-boolean", "policy." + key, value)
+    if "dependencies" in sections:
+        tools = mapping(sections["dependencies"], "dependencies", {"tools"}).get("tools")
+        if tools is not None:
+            if not isinstance(tools, yaml.SequenceNode) or tools.tag != prefix + "seq":
+                issue("expected-list", "dependencies.tools", tools)
+            else:
+                for index, tool in enumerate(tools.value, 1):
+                    field = f"dependencies.tools[{index}]"
+                    keys = {"type", "value", "description", "transport", "url"}
+                    values = mapping(tool, field, keys)
+                    if isinstance(tool, yaml.MappingNode):
+                        for key in ("type", "value"):
+                            if key not in values:
+                                issue("missing", field + "." + key, tool)
+                        strings(values, field)
+    return problems
+
+
 def headers(args):
     try:
         import yaml
     except ImportError:
-        print("--frontmatter requires PyYAML. See README for installation.", file=sys.stderr)
+        print("YAML checks require PyYAML. See README for installation.", file=sys.stderr)
         return 2
     rows = []
     names = {} if args.codex_names else None
-    for index, filename in enumerate(args.frontmatter, 1):
-        issues = check_header(filename, yaml, args.codex_fields, names=names, index=index)
+    for index, filename in enumerate(args.frontmatter or args.openai_yaml, 1):
+        if args.openai_yaml:
+            issues = check_sidecar(filename, yaml)
+        else:
+            issues = check_header(filename, yaml, args.codex_fields, names=names, index=index)
         row = dict(index=index, findings=issues)
         if args.paths:
             row["path"] = filename
@@ -531,6 +606,8 @@ def headers(args):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     group = parser.add_mutually_exclusive_group(required=True)
+    group.add_argument("--openai-yaml", action="append", metavar="FILE",
+                       help="check selected agents/openai.yaml field types")
     group.add_argument("--frontmatter", action="append", metavar="FILE",
                        help="check SKILL.md field types with PyYAML, repeatable")
     parser.add_argument("--codex-names", action="store_true",
@@ -568,7 +645,7 @@ def main(argv=None):
         parser.error("--codex-names requires --frontmatter")
     if args.codex_fields and not args.frontmatter:
         parser.error("--codex-fields requires --frontmatter")
-    if args.frontmatter and args.compare_prompt is not None:
+    if (args.frontmatter or args.openai_yaml) and args.compare_prompt is not None:
         parser.error("--compare-prompt requires --input or --codex")
     if (args.agents_file is not None or args.diagnose or args.compare or args.compare_tree) and args.codex is None:
         parser.error("diagnostics and comparisons require --codex")
@@ -585,7 +662,7 @@ def main(argv=None):
     if (args.prompt_input is not None) != bool(args.require_description):
         parser.error("use --prompt-input with --require-description")
     try:
-        if args.frontmatter:
+        if args.frontmatter or args.openai_yaml:
             return headers(args)
         if args.prompt_input is not None:
             if args.prompt_input == "-":
