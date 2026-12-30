@@ -324,14 +324,17 @@ def prompt_catalog(raw):
     return catalog
 
 
-def compare_prompt(message, raw, names=False, expected=None):
+def compare_prompt(message, raw, names=False, expected=None, expected_scope=None):
     rows = audit(message)
     require(len(rows) == 1)
     skills = message.get("result", message)["data"][0]["skills"]
     enabled = {}
+    wrong_scope = set()
     for skill in skills:
         if skill["enabled"]:
             enabled.setdefault(skill["name"], set()).add(skill["path"])
+            if expected_scope and skill["scope"] != expected_scope:
+                wrong_scope.add(skill["name"])
     catalog = prompt_catalog(raw)
     if expected:
         known = {skill["name"] for skill in skills}
@@ -343,8 +346,11 @@ def compare_prompt(message, raw, names=False, expected=None):
             registry = "disabled" if name in known else "missing"
             if paths:
                 registry = "enabled" if paths == 1 else "ambiguous"
+                if paths == 1 and name in wrong_scope:
+                    registry = "wrong-scope"
             rendered = "missing" if not entries else "listed" if entries == 1 else "ambiguous"
-            row = dict(request=number, registry=registry, prompt=rendered, ok=paths == entries == 1)
+            row = dict(request=number, registry=registry, prompt=rendered,
+                       ok=registry == "enabled" and entries == 1)
             if names:
                 row["name"] = name
             checks.append(row)
@@ -395,6 +401,8 @@ def main(argv=None):
                         help="compare enabled registry names with debug prompt-input JSON or -")
     parser.add_argument("--expect-name", action="append", metavar="NAME",
                         help="check only these exact names with --compare-prompt, repeatable")
+    parser.add_argument("--expect-scope", choices=("repo", "user", "system", "admin"),
+                        help="require this registry scope for every --expect-name")
     parser.add_argument("--names", action="store_true", help="show names in prompt comparison")
     parser.add_argument("--agents-file", help="check literal skill references against live registry")
     parser.add_argument("--diagnose", action="store_true", help="inspect live skill discovery errors")
@@ -405,6 +413,8 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if (args.agents_file is not None or args.diagnose or args.compare or args.compare_tree) and args.codex is None:
         parser.error("diagnostics and comparisons require --codex")
+    if args.expect_scope and not args.expect_name:
+        parser.error("--expect-scope requires --expect-name")
     if (args.names or args.expect_name) and args.compare_prompt is None:
         parser.error("--names or --expect-name requires --compare-prompt")
     if args.compare_prompt is not None:
@@ -442,7 +452,7 @@ def main(argv=None):
             else:
                 with open(args.compare_prompt, "rb") as stream:
                     raw = stream.read(LIMIT + 1)
-            result, code = compare_prompt(message, raw, args.names, args.expect_name)
+            result, code = compare_prompt(message, raw, args.names, args.expect_name, args.expect_scope)
             if args.json:
                 print(json.dumps(result, indent=2))
             elif args.expect_name:

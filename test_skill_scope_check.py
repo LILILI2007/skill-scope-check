@@ -75,6 +75,22 @@ class Scope(unittest.TestCase):
                                     "- demo: (file: a)\n- demo: (file: b)", "--expect-name", "demo")
         self.assertEqual(rows, [dict(request=1, registry="ambiguous", prompt="ambiguous", ok=False)])
 
+    def test_expected_scope(self):
+        args = ["--expect-name", "demo", "--expect-scope", "repo"]
+        line = "- demo: (file: a)"
+        repo = dict(skill("a"), scope="repo")
+        self.compare_catalog(0, response(repo, skill("b", False)), line, *args)
+        wrong = self.compare_catalog(1, response(skill("b"), dict(repo, enabled=False)),
+                                     line, *args)
+        self.assertEqual(wrong, [dict(request=1, registry="wrong-scope", prompt="listed",
+                                      ok=False)])
+        rows = self.compare_catalog(1, response(repo, skill("b")), line, *args)
+        self.assertEqual(rows[0]["registry"], "ambiguous")
+        self.compare_catalog(2, response(repo, skill("a")), line, *args)
+
+    def test_scope_requires_name(self):
+        self.compare_catalog(2, response(), "- demo: (file: a)", "--expect-scope", "repo")
+
     def test_expected_invalid(self):
         self.cli(2, response(), "--expect-name", "demo")
         self.compare_catalog(2, response(), "- demo: (file: a)", "--expect-name", " ")

@@ -60,6 +60,22 @@ differences do not affect the result. JSON adds an `ok` boolean per row.
 Only `--names` includes names in the report. Command arguments can still
 appear in process listings and shell history.
 
+If a project depends on a repository skill, a user installation with
+the same name can pass a name-only check. To check for a missing repo
+entry (see [Codex #40458](https://github.com/openai/codex/issues/40458)),
+require a scope as well.
+
+```sh
+python skill_scope_check.py --input registry.json --compare-prompt prompt.json --expect-name review --expect-scope repo --json
+```
+
+`--expect-scope` applies to every requested name. Choose `repo`, `user`,
+`system` or `admin`. A single enabled path in a different registry scope
+gives `wrong-scope` and exit 1. Multiple enabled paths remain ambiguous.
+Conflicting scopes for one path and name give exit 2. Disabled copies cannot satisfy the
+check. The prompt check still counts names only. A matching registry
+scope does not prove which file a desktop session used.
+
 ## Check the description actually shown in a prompt
 
 A registered skill may appear with shortened or absent descriptive text.
